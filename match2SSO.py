@@ -236,7 +236,7 @@ def run_match2SSO(tel='ML1', mode='hist', cat2process=None, date2process=None,
         night_mode(cat2process, night_start, tmp_folder, savepredictions,
                    makereports)
     
-    elif mode == "historic" or "hist":
+    elif mode in ("historic", "hist"):
         hist_mode(cat2process, date2process, list2process, night_start,
                   input_folder, tmp_folder, redownload, quick, savepredictions,
                   makereports)
@@ -1017,11 +1017,12 @@ def create_known_objects_database(local_midnight, rundir, tmp_folder,
     if isfile(integrated_database):
         LOG.info("Integrated database exists and won't be remade")
     else:
-        integrate_database(file2integrate, integrated_database, midnight_utc,
-                           tmp_folder)
+        integrated_database = integrate_database(
+            file2integrate, integrated_database, midnight_utc, tmp_folder)
     
     # - Remove the unintegrated database
-    if not KEEP_TMP and isfile(unintegrated_database):
+    if (not KEEP_TMP and isfile(unintegrated_database)
+                     and integrated_database != unintegrated_database):
         os.remove(unintegrated_database)
     
     # Create a symbolic link to direct "mpcorb.sof" to the integrated database,
@@ -1070,30 +1071,27 @@ def use_existing_database(databaselist, select_closest_epoch, epoch_ref=None):
     
     # Ensure the database contains or does not contain comets, depending on the
     # INCLUDE_COMETS flag
-    databaselist_selection = []
-    epochs = []
-    for database_name in databaselist:
-        if INCLUDE_COMETS and "_com" in database_name:
-            databaselist_selection.append(database_name)
-        elif not INCLUDE_COMETS and "_com" not in database_name:
-            databaselist_selection.append(database_name)
-        if select_closest_epoch:
-            epoch_str = os.path.basename(database_name).split("_")[1]
-            epochs.append(epoch_str.replace("epoch",""))
+    databaselist_selection = [
+        db for db in databaselist
+        if ("_com" in os.path.basename(db)) == INCLUDE_COMETS]
+    if not databaselist_selection:
+        return None
     
     if select_closest_epoch:
-        t_ref = Time(datetime.strptime(epoch_ref, "%Y%m%dT%H%M%S"))
-        
+        epochs = [os.path.basename(db).split("_")[1].replace("epoch", "")
+                  for db in databaselist_selection]
+        t_ref = Time(datetime.strptime(epoch_ref, "%Y%m%dT%H%M"))
+
         # Reverse order the epochs, so that if there are multiple epochs
         # equally far from the reference epoch, the most recent one is picked
         epochs = sorted(epochs, reverse=True)
         t_diff = []
         for ep in epochs:
-            t_ep = Time(datetime.strptime(ep, "%Y%m%dT%H%M%S"))
+            t_ep = Time(datetime.strptime(ep, "%Y%m%dT%H%M"))
             t_diff.append(np.abs(t_ep-t_ref).value)
         i_closest = np.argmin(t_diff)
         epoch_closest = "_epoch{}".format(epochs[i_closest])
-        
+
         # Select the database with its epoch closest to the reference epoch. If
         # there are multiple versions, take the one with the most recent MPCORB
         # version.
@@ -1123,7 +1121,7 @@ def download_databases(redownload_db, tmp_folder, select_closest_epoch,
     if an existing database is used) and the name of the combined SOF database
     if an existing database is used (otherwise None is returned for this third
     return parameter).
-    
+
     Parameters:
     -----------
     redownload_db: boolean
@@ -1140,22 +1138,25 @@ def download_databases(redownload_db, tmp_folder, select_closest_epoch,
     """
     if TIME_FUNCTIONS:
         t_subfunc = time.time()
-    
+
     # Determine whether database(s) need to be downloaded
     existing_databases = list_files("{}knownSSOs_epoch".format(tmp_folder),
                                     end_str=".sof")
     if not redownload_db and existing_databases:
         database_name = use_existing_database(existing_databases,
                                               select_closest_epoch, epoch_ref)
-        if select_closest_epoch:
-            logtext = "closest reference epoch"
-        else:
-            logtext = "latest version"
-        LOG.info("Selecting an existing known objects database ({}):"
-                 .format(logtext))
-        LOG.info(database_name)
-        return None, None, database_name
-    
+        if database_name is not None:
+            if select_closest_epoch:
+                logtext = "closest reference epoch"
+            else:
+                logtext = "latest version"
+            LOG.info("Selecting an existing known objects database ({}):"
+                     .format(logtext))
+            LOG.info(database_name)
+            return None, None, database_name
+        LOG.info("No existing database matches the include_comets setting. "
+                 "Downloading new databases instead.")
+
     list_sso_types = ["asteroid"]
     if INCLUDE_COMETS:
         list_sso_types.append("comet")
@@ -1198,35 +1199,38 @@ def download_databases(redownload_db, tmp_folder, select_closest_epoch,
             line = "Download of {} database failed!".format(sso_type)
             LOG.error(line)
             send_email(line)
-            
+
             # Use older version of database if it exists
+            database_name = None
             if existing_databases:
                 database_name = use_existing_database(existing_databases,
                                                       select_closest_epoch,
                                                       epoch_ref)
+            if database_name is not None:
                 LOG.info("Selecting an existing known objects database:")
                 LOG.info(database_name)
             else:
                 line = "No database found that can be used!"
                 LOG.critical(line)
                 send_email(line, 'critical')
-            
+                raise RuntimeError(line)
+
             if TIME_FUNCTIONS:
                 log_timing_memory(t_subfunc, label="download_databases")
-            
+
             return None, None, database_name
-        
+
         # Remove objects with large orbital uncertainties from database
         if sso_type == "asteroid":
             select_asteroids_on_runoff(database_name, epoch_ref)
         elif sso_type == "comet":
             select_comets_on_runoff(database_name, epoch_ref)
-        
+
         database_names.append(database_name)
-    
+
     if TIME_FUNCTIONS:
         log_timing_memory(t_subfunc, label="download_databases")
-    
+
     return database_names[0], database_names[1], None
 
 
@@ -1296,7 +1300,7 @@ def select_asteroids_on_runoff(asteroid_database, epoch_ref):
     number_asteroids_post_selection = 0
     with open(asteroid_database, "w",
         encoding="utf-8") as asteroid_database_content_new:
-        for line_index in range(len(asteroid_database_content)-1):
+        for line_index in range(len(asteroid_database_content)):
             
             line = asteroid_database_content[line_index]
             
@@ -1440,7 +1444,7 @@ def select_comets_on_runoff(comet_database, epoch_ref):
     number_comets_post_selection = 0
     with open(comet_database, "w",
         encoding="utf-8") as comet_database_content_new:
-        for line_index in range(len(comet_database_content)-1):
+        for line_index in range(len(comet_database_content)):
             
             line = comet_database_content[line_index]
             
@@ -1545,8 +1549,16 @@ def integrate_database(original_database, integrated_database, midnight_utc,
                 "({}e4 byte < {}e4 byte)".format(size_intDB, size_DB))
         LOG.error(line)
         send_email(line)
-        LOG.info("Using unintegrated database instead.")
+
+        # Rename broken database so it won't be used by match2SSO
+        broken_database = "{}.BROKEN_{}".format(
+            integrated_database, Time.now().strftime("%Y%m%dT%H%M%S"))
+        os.rename(integrated_database, broken_database)
+        LOG.info("Renamed broken integrated database to {}"
+                 .format(broken_database))
+
         integrated_database = original_database
+        LOG.info("Using unintegrated database instead.")
     
     # Remove temporary file created by integrat
     if isfile("{}ickywax.ugh".format(tmp_folder)):
@@ -1555,7 +1567,7 @@ def integrate_database(original_database, integrated_database, midnight_utc,
     if TIME_FUNCTIONS:
         log_timing_memory(t_subtiming, label="integrate_database")
     
-    return
+    return integrated_database
 
 
 # ### Step 2: create predictions catalogue
@@ -1910,10 +1922,11 @@ def create_sso_header(rundir, N_det, N_sso, dummy, incl_detections):
     if isfile("{}mpcorb.sof".format(rundir)):
         sso_database = os.readlink("{}mpcorb.sof".format(rundir))
         splitted = os.path.basename(sso_database).split("_")
-        database_epoch = format_date(splitted[1].replace("epoch",""))
-        asteroidDB_version = format_date(splitted[2].replace("ast",""))
-        if len(splitted) > 3:
-            cometDB_version = format_date(splitted[3].replace("com",""))
+        if len(splitted) >= 3:
+            database_epoch = format_date(splitted[1].replace("epoch",""))
+            asteroidDB_version = format_date(splitted[2].replace("ast",""))
+            if len(splitted) > 3:
+                cometDB_version = format_date(splitted[3].replace("com",""))
     
     header["SSODB-EP"] = (database_epoch, "SSO database epoch in UTC")
     header["ASTDB-V"] = (asteroidDB_version,
@@ -3398,18 +3411,18 @@ def retrieve_version(package_name):
 
 
 def check_knownSSOs_file_size(database_name, tmp_folder):
-    
+
     """
     Check if the database downloads were of good quality, by comparing the file
     size of the combined asteroid and comet database against that of an older
     (integrated) database. We round to the nearest 10,000 bytes and use a five
     percent error margin, to allow for small changes between database versions.
-    
+
     The function returns None if all is okay (or if the check couldn't be
     performed when there are no databases to compare to). If the size is
     incorrect, this function will return the name of the existing database to
     use instead.
-    
+
     Parameters:
     -----------
     database_name: string
@@ -3417,16 +3430,18 @@ def check_knownSSOs_file_size(database_name, tmp_folder):
     tmp_folder: string
         Folder where existing (integrated) databases are stored.
     """
-    
+
     existing_databases = list_files("{}knownSSOs_epoch".format(tmp_folder),
                                     end_str=".sof")
     if not existing_databases:
         return None
-    
+
     # Select the most recent database (by epoch), taking into account
     # whether comets are included or not
     existing_database = use_existing_database(existing_databases, False)
-    
+    if existing_database is None:
+        return None
+
     # Check size
     size_oldDB = round(os.path.getsize(existing_database)/10000.)
     size_newDB = round(os.path.getsize(database_name)/10000.)
@@ -3437,14 +3452,14 @@ def check_knownSSOs_file_size(database_name, tmp_folder):
                         size_oldDB))
         LOG.error(line)
         send_email(line)
-        
+
         if not KEEP_TMP:
             LOG.info("Removing the new database")
             os.remove(database_name)
-        
+
         LOG.info("Using old database instead")
         return existing_database
-    
+
     return None
 
 
