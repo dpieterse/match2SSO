@@ -33,11 +33,14 @@ objects on their maximal orbital runoff (in arcsec), using the dictionary
 below (see www.minorplanetcenter.net/iau/info/UValue.html). The U2maxRunoff
 dictionary gives the RUNOFF in arcsec/decade. The runoff in arcsec is then
 calculated as RUNOFF/10 * delta_t, where delta_t is the time since the last
-observation of the object, in years. If you want to turn off this filtering,
-set the dictionary values for each entry to zero.
+observation of the object, in years. Objects without an uncertainty parameter
+are only matched within rms_grace_days of their last observation.
+If you want to turn off this filtering, set the dictionary values for each
+entry to zero.
 """
 U2maxRunoff = {0:1.0, 1:4.4, 2:19.6, 3:86.5, 4:382, 5:1692, 6:7488, 7:33121,
                8:146502, 9:np.inf}
+rms_grace_days = 2
 
 
 # Switches
@@ -74,7 +77,7 @@ get_notified = True
 # or all BlackGEM telescopes (BG2+BG3+BG4), respectively.
 #==============================================================================
 
-# Directory structure
+# Directory structure (absolute paths)
 """
 Beware: in the Google cloud, the tmpFolder should be on a VM, NOT in a bucket
 """

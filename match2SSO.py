@@ -39,7 +39,7 @@
 # In[ ]:
 
 
-__version__ = "1.8.5"
+__version__ = "1.9.0"
 __author__ = "Danielle Pieterse"
 KEYWORDS_VERSION = "1.2.0"
 
@@ -47,16 +47,17 @@ KEYWORDS_VERSION = "1.2.0"
 # In[ ]:
 
 
-# Standard imports
 import os
 import re
 import sys
 import glob
 import time
 import json
+import psutil
 import argparse
 import logging
 import resource
+import requests
 import platform
 import shutil
 import subprocess
@@ -64,11 +65,9 @@ from math import sqrt
 from datetime import datetime, timedelta
 from pathlib import Path
 from string import ascii_lowercase, ascii_uppercase
-import psutil
-import requests
+from functools import lru_cache
 import numpy as np
 
-# Third party imports
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.table import Table, Column
@@ -263,13 +262,15 @@ def day_mode(night_start, tmp_folder, redownload_db, quick_integration):
          objects database.
       3) Integrates the known objects database to midnight (UTC) of the
          observation night.
-      4) Creates symbolic links to the used databases and the observatory codes
+      4) Filters the known objects on their in-orbit runoff to discard those
+         with large orbital uncertainties.
+      5) Creates symbolic links to the used databases and the observatory codes
          list in the run directory.
-      5) Runs astcheck on a fake detection in order to create the CHK files
+      6) Runs astcheck on a fake detection in order to create the CHK files
          that astcheck will need for faster processing when running on
          observations.
-      6) Removes the fake detection in- & output, excluding the CHK files.
-    Products of steps 1-3 are saved to tmp_folder, those of steps 4-5 to the run
+      7) Removes the fake detection in- & output, excluding the CHK files.
+    Products of steps 1-3 are saved to tmp_folder, those of steps 4-6 to the run
     directory.
     
     Parameters:
@@ -277,8 +278,8 @@ def day_mode(night_start, tmp_folder, redownload_db, quick_integration):
     night_start: datetime object (incl timezone) or None
         Noon corresponding to the start of the observation night.
     tmp_folder: string
-        Name of the folder where the known objects databases will be downloaded
-        to and in which the run directory will be placed.
+        Name of the folder where the unfiltered known objects database will be
+        downloaded to and in which the run directory will be placed.
     redownload_db: boolean
         Boolean to indicate whether the asteroid (and comet) databases should be
         redownloaded. Alternatively the most recently downloaded databases will
@@ -304,12 +305,6 @@ def day_mode(night_start, tmp_folder, redownload_db, quick_integration):
     #if not KEEP_TMP:
     #    night_previous = (night_start - timedelta(days=1)).strftime("%Y%m%d")
     #    rundir_previous = "{}{}/".format(tmp_folder, night_previous)
-    #    
-    #    if isfile("{}mpcorb.sof".format(rundir_previous)):
-    #        sso_database = os.readlink("{}mpcorb.sof".format(rundir_previous))
-    #        if "epoch" in sso_database:
-    #            os.remove(sso_database)
-    #            LOG.info("Removed {}".format(sso_database))
     #    remove_tmp_folder(rundir_previous)
     
     # Create a run directory corresponding to the observation night
@@ -450,7 +445,9 @@ def hist_mode(cat_name, date, catlist, night_start, input_folder, tmp_folder,
          objects database.
       3) Integrates the known objects database to midnight (UTC) of the
          observation night.
-      4) Creates symbolic links to the used databases and the observatory codes
+      4) Filters the known objects on their in-orbit runoff to discard those
+         with large orbital uncertainties.
+      5) Creates symbolic links to the used databases and the observatory codes
          list in the run directory.
     The asteroid and comet databases used for this are only downloaded once per
     historic mode run (and only if [redownload_db] is True). For the
@@ -458,17 +455,17 @@ def hist_mode(cat_name, date, catlist, night_start, input_folder, tmp_folder,
     downloaded versions are used.
     
     For all transient catalogues, the code then:
-      5) Converts the transient catalogue into an MPC-formatted text file.
-      6) Runs astcheck on the central coordinates of the observation, to make
+      6) Converts the transient catalogue into an MPC-formatted text file.
+      7) Runs astcheck on the central coordinates of the observation, to make
          predictions on the known solar system objects in the FOV. The number
          of bright SSOs in the FOV will later be written to the header of the
          SSO catalogue.
-      7) Makes a prediction catalogue of the known solar system objects in the
+      8) Makes a prediction catalogue of the known solar system objects in the
          FOV during the observation. Only if savepredictions=True.
-      8) Runs astcheck on the MPC-formatted text file, to find matches between
+      9) Runs astcheck on the MPC-formatted text file, to find matches between
          the detections and known solar system objects.
-      9) Makes an SSO catalogue containing the matches.
-     10) Makes an MPC report of the matches, if makereports=True.
+     10) Makes an SSO catalogue containing the matches.
+     11) Makes an MPC report of the matches, if makereports=True.
     
     The historic mode can only be parallelised if there is no overlap in
     observing nights.
@@ -489,8 +486,8 @@ def hist_mode(cat_name, date, catlist, night_start, input_folder, tmp_folder,
         Folder which contains the yyyy/mm/dd/ folders in which the transient
         catalogues are stored.
     tmp_folder: string
-        Name of the folder that contains the known objects databases and the run
-        directory.
+        Name of the folder that contains the unfiltered known objects
+        databases and the run directory.
     redownload_db: boolean
         Boolean to indicate whether the asteroid and comet databases should be
         redownloaded. Alternatively the most recently downloaded databases will
@@ -644,13 +641,13 @@ def match_catalogues_single_night(catalogues_single_night, night_start,
             make_kod = False #Only make known objects database once
     
     #Remove the run directory after processing the last catalogue of the night
-    #if not KEEP_TMP:
-    #    #Remove integrated database made for this night
-    #    if isfile("{}mpcorb.sof".format(rundir)):
-    #        sso_database = os.readlink("{}mpcorb.sof".format(rundir))
-    #        if "epoch" in sso_database:
-    #            os.remove(sso_database)
-    #            LOG.info("Removed {}".format(sso_database))
+    #symlink_db = "{}mpcorb.sof".format(rundir)
+    #if not KEEP_TMP and isfile(symlink_db):
+    #    night_database = os.readlink(symlink_db)
+    #    os.unlink(symlink_db)
+    #    if os.path.dirname(night_database) == rundir.rstrip("/"):
+    #        os.remove(night_database)
+    #        LOG.info("Removed {}".format(night_database))
     
     #    #Remove temporary folder made for this night
     #    remove_tmp_folder(rundir)
@@ -879,9 +876,9 @@ def match_single_catalogue(cat_name, rundir, tmp_folder, night_start, make_kod,
 # Call wrapper function create_known_objects_database() to either select an
 # existing database or to:
 # - Download asteroid & comet databases
-# - Discard asteroids with high orbital uncertainties
 # - Combine asteroid & comet databases into one 'known objects' database
 # - Integrate the known objects database to the observation epoch
+# - Discard asteroids with high orbital uncertainties
 
 # In[ ]:
 
@@ -902,8 +899,8 @@ def create_known_objects_database(local_midnight, rundir, tmp_folder,
     local_midnight: datetime object, including time zone
         Local midnight during the observation night.
     rundir: string
-        Directory in which mpc2sof is run and which the known objects database
-        is saved to.
+        Directory in which mpc2sof & integrat are run and which the known
+        objects database is saved to. Unique per observing night.
     tmp_folder: string
         Folder to save the known objects databases to that are created in this
         function.
@@ -977,6 +974,13 @@ def create_known_objects_database(local_midnight, rundir, tmp_folder,
         t_subtiming = time.time()
         subprocess.run("mpc2sof", cwd=rundir, check=True)
         os.rename("{}mpcorb.sof".format(rundir), unintegrated_database)
+        
+        # - Add U parameter to SOF file if it isn't in the SOF format already
+        add_u_column_to_sof(unintegrated_database, asteroid_database)
+        
+        # - Query JPL's SBDB to add extra info about comets to the SOF file
+        if INCLUDE_COMETS:
+            add_comet_info_to_sof(unintegrated_database, comet_database)
         combined_database = check_knownSSOs_file_size(unintegrated_database,
                                                       tmp_folder)
         if TIME_FUNCTIONS:
@@ -1018,23 +1022,37 @@ def create_known_objects_database(local_midnight, rundir, tmp_folder,
         LOG.info("Integrated database exists and won't be remade")
     else:
         integrated_database = integrate_database(
-            file2integrate, integrated_database, midnight_utc, tmp_folder)
+            file2integrate, integrated_database, midnight_utc, rundir)
+    
+    # - Per-night runoff selection. Store the new file inside the night's
+    # run directory, whilst keeping the original sof with all objects in the
+    # directory above it, so that it can be used as a starting point for other
+    # nights.
+    if os.path.basename(integrated_database).startswith("knownSSOs_epoch"):
+        night_database = "{}{}".format(rundir,
+                                       os.path.basename(integrated_database))
+    else:
+        # Integration failed and the unintegrated database is used
+        night_database = "{}knownSSOs_unintegrated.sof".format(rundir)
+    selected_database = filter_sof_on_runoff(integrated_database,
+                                             night_database,
+                                             midnight_utc.date())
     
     # - Remove the unintegrated database
     if (not KEEP_TMP and isfile(unintegrated_database)
-                     and integrated_database != unintegrated_database):
+                     and selected_database != unintegrated_database):
         os.remove(unintegrated_database)
     
     # Create a symbolic link to direct "mpcorb.sof" to the integrated database,
     # which astcheck will need as input
     symlink_integrated_database = "{}mpcorb.sof".format(rundir)
-    if isfile(symlink_integrated_database):
+    if (os.path.islink(symlink_integrated_database) or
+           isfile(symlink_integrated_database)):
         LOG.info("Removing the old mpcorb.sof symbolic link")
         os.unlink(symlink_integrated_database)
-    os.symlink(integrated_database, symlink_integrated_database)
-    LOG.info("Created symbolic link {} ..."
-             .format(symlink_integrated_database))
-    LOG.info("... pointing to {}".format(integrated_database))
+    os.symlink(selected_database, symlink_integrated_database)
+    LOG.info("Created symbolic link {} ...".format(symlink_integrated_database))
+    LOG.info("... pointing to {}".format(selected_database))
     
     if TIME_FUNCTIONS:
         log_timing_memory(t_db, label="create_known_objects_database")
@@ -1111,16 +1129,13 @@ def use_existing_database(databaselist, select_closest_epoch, epoch_ref=None):
 def download_databases(redownload_db, tmp_folder, select_closest_epoch,
                        epoch_ref):
     """
-    Function downloads the asteroid and comet database if desired. After
-    downloading, objects with too large uncertainties will be removed from the
-    downloaded database copies.
+    Function downloads the asteroid and comet database if desired.
     Alternatively, the function will load the latest existing version of the
-    combined known objects database (.sof format).
-    The function returns the names of the downloaded asteroid and comet
-    databases (where the latter is None if comets are exluded and both are None
-    if an existing database is used) and the name of the combined SOF database
-    if an existing database is used (otherwise None is returned for this third
-    return parameter).
+    combined known objects database (.sof format). The function returns the
+    names of the downloaded asteroid and comet databases (where the latter is
+    None if comets are exluded and both are None if an existing database is
+    used) and the name of the combined SOF database if an existing database is
+    used (otherwise None is returned for this third return parameter).
 
     Parameters:
     -----------
@@ -1176,21 +1191,9 @@ def download_databases(redownload_db, tmp_folder, select_closest_epoch,
         database_name = "{}{}DB_version{}.dat".format(tmp_folder, sso_type,
                                                       database_version)
         try:
-            proxy_port = os.environ.get("CLUSTER_PROXY_PORT")
-            if proxy_port:
-                # Route internet connection through port, so as to use the IP
-                # of the slurm login node instead of the compute node
-                LOG.info("Routing traffic through port {}".format(proxy_port))
-                proxies = {
-                    'http': 'socks5h://localhost:{}'.format(proxy_port),
-                    'https': 'socks5h://localhost:{}'.format(proxy_port),
-                }
-            else:
-                # Proceed with direct internet connection
-                proxies = None
-
-            req = requests.get(database_url, proxies=proxies,
-                allow_redirects=True)
+            req = requests.get(database_url, proxies=get_proxies(),
+                               allow_redirects=True, timeout=600)
+            req.raise_for_status() # Raise exception for http errors
             with open(database_name, "wb") as file:
                 file.write(req.content)
             LOG.info("{} database version: {}".format(sso_type,
@@ -1220,12 +1223,6 @@ def download_databases(redownload_db, tmp_folder, select_closest_epoch,
 
             return None, None, database_name
 
-        # Remove objects with large orbital uncertainties from database
-        if sso_type == "asteroid":
-            select_asteroids_on_runoff(database_name, epoch_ref)
-        elif sso_type == "comet":
-            select_comets_on_runoff(database_name, epoch_ref)
-
         database_names.append(database_name)
 
     if TIME_FUNCTIONS:
@@ -1237,191 +1234,40 @@ def download_databases(redownload_db, tmp_folder, select_closest_epoch,
 # In[ ]:
 
 
-def select_asteroids_on_runoff(asteroid_database, epoch_ref):
+def add_comet_info_to_sof(sof_file, comet_database):
     
     """
-    Go through the asteroid database (MPCORB format) and select the asteroids
-    which have a maximal runoff Rmax (in arcseconds) less than the
-    matchingRadius (see set_match2SSO.py). To calculate Rmax, we first get the
-    max runoff per decade using the object's uncertainty parameter (see
-    https://www.minorplanetcenter.net/iau/info/UValue.html). Then we use
-    Rmax = (runoff per decade) * |delta_T|/10, where delta_T is the difference
-    between the time that the object was last observed and the epoch, in years.
-    This works reasonably well for future observations of objects, as well as
-    for newly found objects that we try to detect in historic data. E.g. for
-    objects that are observed before or after the arc over which there already
-    were observations for the object. If the epoch is within the observation
-    arc of the object, its positional error is the RMS residual of the orbital
-    fit. Then, objects are selected if rms < matchingRadius.
-    
-    Caveat: the runoff and rms are in-orbit errors, not on-sky errors. But for
-    the sake of ease and rapid processing, we use these as general estimates to
-    select or not select objects to match to.
-    
-    Overwrite the database with just the asteroids selected on their orbital
-    uncertainties, so that there will be no matching with poorly known objects.
-    
+    Fill in the rms, Tfirst, Tlast and U columns of the comets in a SOF file
+    (which mpc2sof leaves empty), using orbital information from JPL's SBDB:
+    the observation arc, the RMS of the orbital fit and the condition code
+    (equivalent to the MPC's uncertainty parameter).
+    Comets without an observation arc in the SBDB are left as they are. A
+    missing RMS or condition code leaves that column empty. Perts is set to
+    "JPL" (JPL's comet orbits include planetary perturbations), so that
+    integrat integrates these comets.
+
     Parameters:
     -----------
-    asteroid_database: string
-        Name of the full asteroid database (MPCORB-formatted text-file).
-    epoch_ref: time string in yyyymmddThhmm format
-        Observation epoch used to estimate the runoff
-    """
-    #mem_use(label="at start of select_asteroids_on_runoff")
-    
-    if TIME_FUNCTIONS:
-        t_selectast = time.time()
-    LOG.info("Removing asteroids with too large uncertainties...\n")
-    
-    # Truncate epoch to format it as yyyymmdd
-    epoch_ref = epoch_ref[:8]
-    
-    # Load the matching radius
-    matching_radius = float(get_par(settingsFile.matchingRadius, TEL))
-    
-    # Open asteroid database
-    with open(asteroid_database, "r", encoding="utf-8") as file:
-        asteroid_database_content = file.readlines()
-    
-    # Find the size of the header of the asteroid database, assuming that the
-    # header ends with a line of dashes.
-    header_end_index = 0
-    line_index = 0
-    for line in asteroid_database_content:
-        if line.startswith("-----"):
-            header_end_index = line_index
-            break
-        line_index += 1
-    
-    # Re-write the asteroid database file, including only the header and the
-    # lines corresponding to asteroids that have small orbital uncertainties.
-    number_asteroids_pre_selection = 0
-    number_asteroids_post_selection = 0
-    with open(asteroid_database, "w",
-        encoding="utf-8") as asteroid_database_content_new:
-        for line_index in range(len(asteroid_database_content)):
-            
-            line = asteroid_database_content[line_index]
-            
-            # Copy header and empty lines to file
-            if line_index <= header_end_index or line == "\n":
-                asteroid_database_content_new.write(line)
-                continue
-            
-            number_asteroids_pre_selection += 1
-            arcstart = line[127:131]
-            lastobs = line[194:202]  # in yyyymmdd-format
-            
-            # The arcstart variable either contains a number of days or a year
-            # formatted as yyyy. Convert both to a date in the yyyymmdd-format
-            arcend = line[132:136]
-            if arcend == "days":
-                arcstart = int(arcstart)
-                t_lastobs = datetime.strptime(lastobs, "%Y%m%d")
-                t_arcstart = t_lastobs - timedelta(days=arcstart)
-                arcstart = t_arcstart.strftime("%Y%m%d")
-            else:
-                arcstart += "0101"
-            
-            # If the observation epoch is within the arc, include the object
-            # if its RMS orbital error is smaller than the matching radius
-            if arcstart <= epoch_ref and epoch_ref <= lastobs:
-                rms = line[137:141].strip()
-                if rms == "":
-                    continue
-                if float(rms) <= matching_radius:
-                    asteroid_database_content_new.write(line)
-                    number_asteroids_post_selection += 1
-                continue
-            
-            # If the epoch is outside the arc, use the time difference and the
-            # uncertainty parameter to calculate the runoff in arcsec
-            uncertainty = line[105]
-            if not uncertainty.isdigit():
-                continue
-            runoff_per_decade = float(get_par(
-                settingsFile.U2maxRunoff, int(uncertainty)))
-            t_epoch = datetime.strptime(epoch_ref, "%Y%m%d")
-            if epoch_ref > lastobs:
-                t_lastobs = datetime.strptime(lastobs, "%Y%m%d")
-                dt_y = (t_epoch - t_lastobs).days/365.25
-                runoff = runoff_per_decade/10. * dt_y
-            elif epoch_ref < arcstart:
-                t_arcstart = datetime.strptime(arcstart, "%Y%m%d")
-                dt_y = (t_arcstart - t_epoch).days/365.25
-                runoff = runoff_per_decade/10. * dt_y
-            
-            if runoff <= matching_radius:
-                asteroid_database_content_new.write(line)
-                number_asteroids_post_selection += 1
-    
-    LOG.info("{} out of {} asteroids have a runoff <= {} arcsec".format(
-        number_asteroids_post_selection, number_asteroids_pre_selection,
-        matching_radius))
-    LOG.info("Asteroid database now only includes these sources")
-    if TIME_FUNCTIONS:
-        log_timing_memory(t_selectast, label="select_asteroids_on_runoff")
-    
-    return
-
-
-# In[ ]:
-
-
-def select_comets_on_runoff(comet_database, epoch_ref):
-    
-    """
-    First query the JPL database to retrieve the orbital information of the
-    comets that we need (observation arc, RMS, uncertainty parameter).
-     
-    Go through the comet database (ELEMENTS.COMET format) and select the
-    comets which have a maximal runoff Rmax (in arcseconds) less than the
-    matchingRadius (see set_match2SSO.py). To calculate Rmax, we first get the
-    max runoff per decade using the object's uncertainty parameter (see
-    https://www.minorplanetcenter.net/iau/info/UValue.html). Then we use
-    Rmax = (runoff per decade) * |delta_T|/10, where delta_T is the difference
-    between the time that the object was last observed and the epoch, in years.
-    This works reasonably well for future observations of objects, as well as
-    for newly found objects that we try to detect in historic data. E.g. for
-    objects that are observed before or after the arc over which there already
-    were observations for the object. If the epoch is within the observation
-    arc of the object, its positional error is the RMS residual of the orbital
-    fit. Then, objects are selected if rms < matchingRadius.
-    
-    Caveat: the runoff and rms are in-orbit errors, not on-sky errors. But for
-    the sake of ease and rapid processing, we use these as general estimates to
-    select or not select objects to match to.
-    
-    Overwrite the database with just the comets selected on their orbital
-    uncertainties, so that there will be no matching with poorly known objects.
-    
-    Parameters:
-    -----------
+    sof_file: string
+        SOF file made by mpc2sof, which is overwritten
     comet_database: string
-        Name of the previously downloaded full comet database.
-    epoch_ref: time string in yyyymmddThhmm format
-        Observation epoch used to estimate the runoff
+        Name of the previously downloaded full comet database
     """
-    #mem_use(label="at start of select_comets_on_runoff")
+    #mem_use(label="at start of add_comet_info_to_sof")
     
     if TIME_FUNCTIONS:
-        t_selectcom = time.time()
-    LOG.info("Removing comets with too large uncertainties...\n")
-    
-    # Format the epoch as yyyy-mm-dd
-    epoch_ref = "{}-{}-{}".format(epoch_ref[:4], epoch_ref[4:6],
-                                  epoch_ref[6:8])
-    
-    # Load the matching radius
-    matching_radius = float(get_par(settingsFile.matchingRadius, TEL))
+        t_comets = time.time()
+    LOG.info("Adding SBDB orbit information of comets to sof file...\n")
     
     # Query the JPL database to get orbital information for the comets
     url = ('https://ssd-api.jpl.nasa.gov/sbdb_query.api?sb-kind=c&'
            'fields=full_name,first_obs,last_obs,rms,condition_code')
-    req = requests.get(url, allow_redirects=True)
+    req = requests.get(url, proxies=get_proxies(), allow_redirects=True,
+                       timeout=600)
+    req.raise_for_status() # Raise exception for http errors
     df_sbdb = pd.DataFrame(req.json()['data'], columns=req.json()['fields'])
-    df_sbdb = df_sbdb.astype(str).apply(lambda x: x.str.strip())
+    df_sbdb["full_name"] = df_sbdb["full_name"].astype(str).str.strip()
+    sbdb = df_sbdb.drop_duplicates("full_name").set_index("full_name")
     
     # Open comet database
     with open(comet_database, "r", encoding="utf-8") as file:
@@ -1430,81 +1276,98 @@ def select_comets_on_runoff(comet_database, epoch_ref):
     # Find the size of the header of the comet database, assuming that the
     # header ends with a line of dashes.
     header_end_index = 0
-    line_index = 0
-    for line in comet_database_content:
+    for line_index, line in enumerate(comet_database_content):
         if line.startswith("-----"):
             header_end_index = line_index
+            break
+    
+    comet_info = {}
+    n_comets = 0
+    n_unknown, n_no_arc, n_no_rms, n_no_u = 0, 0, 0, 0
+    for line in comet_database_content[header_end_index+1:]:
+        if not line.strip():
             continue
-        line_index += 1
+        n_comets +=1
+        
+        cometname = line[0:44].strip()
+        if cometname not in sbdb.index:
+            LOG.warning("Comet {} is unknown in the SBDB and is skipped"
+                        .format(cometname))
+            n_unknown += 1
+            continue
+        row_sbdb = sbdb.loc[cometname]
+        
+        # Observation arc is required for the runoff selection
+        first_obs = sbdb_value(row_sbdb.first_obs)
+        last_obs = sbdb_value(row_sbdb.last_obs)
+        if first_obs is None or last_obs is None:
+            n_no_arc += 1
+            continue
+        tfirst = str(np.datetime64(first_obs.replace("??", "01")))
+        tlast = str(np.datetime64(last_obs.replace("??-??", "12-31")))
+        
+        rms_value = sbdb_value(row_sbdb.rms)
+        rms = float(rms_value) if rms_value is not None else None
+        if rms is None:
+            n_no_rms += 1
+        condition_code = sbdb_value(row_sbdb.condition_code)
+        if condition_code is not None and condition_code.isdigit():
+            uncertainty_parameter = condition_code
+        else:
+            uncertainty_parameter = ""
+            n_no_u += 1
+        
+        comet_info[sof_name_comet(line)] = (tfirst.replace("-", ""),
+                                            tlast.replace("-", ""), rms,
+                                            uncertainty_parameter)
     
-    # Re-write the comet database file, including only the header and the
-    # lines corresponding to comets that have small orbital uncertainties (and
-    # thus are in the [comets2select] list).
-    number_comets_pre_selection = 0
-    number_comets_post_selection = 0
-    with open(comet_database, "w",
-        encoding="utf-8") as comet_database_content_new:
-        for line_index in range(len(comet_database_content)):
-            
-            line = comet_database_content[line_index]
-            
-            # Copy header and empty lines to file
-            if line_index <= header_end_index or line == "\n":
-                comet_database_content_new.write(line)
-                continue
-            
-            number_comets_pre_selection += 1
-            
-            cometname = line[0:44].strip()
-            if cometname not in df_sbdb.full_name.values:
-                LOG.error("Comet {} is unknown and skipped".format(cometname))
-                continue
-            row_sbdb = df_sbdb[df_sbdb.full_name == cometname].iloc[0]
-            
-            # If the observation epoch is within the arc, include the object
-            # if its RMS orbital error is smaller than the matching radius
-            if (row_sbdb.first_obs == "None" or row_sbdb.last_obs == "None" or
-                str(row_sbdb.first_obs) == "nan" or
-                str(row_sbdb.last_obs) == "nan"):
-                continue
-
-            t_arcstart = np.datetime64(str(row_sbdb.first_obs).replace("??",
-                                                                       "01"))
-            t_arcend = np.datetime64(str(row_sbdb.last_obs).replace("??-??",
-                                                                    "12-31"))
-            t_epoch = np.datetime64(epoch_ref)
-            if t_arcstart <= t_epoch <= t_arcend:
-                if row_sbdb.rms == "None":
-                    continue
-                if float(row_sbdb.rms) <= matching_radius:
-                    comet_database_content_new.write(line)
-                    number_comets_post_selection += 1
-                continue
-            
-            # If the epoch is outside the arc, use the time difference and the
-            # uncertainty parameter to calculate the runoff in arcsec
-            uncertainty = str(row_sbdb.condition_code)
-            if not uncertainty.isdigit():
-                continue
-            runoff_per_decade = float(get_par(
-                settingsFile.U2maxRunoff, int(uncertainty)))
-            if t_epoch > t_arcend:
-                dt_y = (t_epoch - t_arcend).astype(int)/365.25
-                runoff = runoff_per_decade/10. * dt_y
-            elif t_epoch < t_arcstart:
-                dt_y = (t_arcstart - t_epoch).astype(int)/365.25
-                runoff = runoff_per_decade/10. * dt_y
-            
-            if runoff <= matching_radius:
-                comet_database_content_new.write(line)
-                number_comets_post_selection += 1
+    # Rewrite the SOF file, filling in the columns of the comets
+    with open(sof_file, "r", encoding="utf-8") as file:
+        sof_content = file.readlines()
+    cols = sof_column_positions(sof_content[0])
+    missing = [c for c in ("Name", "rms", "U", "Tfirst", "Tlast", "Perts")
+               if c not in cols]
+    if missing:
+        line = ("Columns {} missing in {}. Comet orbit information is not "
+                "added.".format(missing, sof_file))
+        LOG.warning(line)
+        send_email(line, "warning")
+        return
     
-    LOG.info("{} out of {} comets have a runoff <= {} arcsec".format(
-        number_comets_post_selection, number_comets_pre_selection,
-        matching_radius))
-    LOG.info("Comet database now only includes these sources")
+    def put(line, column, text):
+        start, end = cols[column]
+        return line[:start] + text.ljust(end - start)[:end - start] + line[end:]
+    
+    n_filled = 0
+    for i in range(1, len(sof_content)):
+        line = sof_content[i]
+        name = line[slice(*cols["Name"])].strip()
+        # Only comet lines have an empty Tlast after mpc2sof
+        if name not in comet_info or line[slice(*cols["Tlast"])].strip():
+            continue
+        tfirst, tlast, rms, uncertainty_parameter = comet_info[name]
+        if rms is not None:
+            start, end = cols["rms"]
+            line = put(line, "rms", fit_number(rms, end - start))
+        line = put(line, "U", uncertainty_parameter)
+        line = put(line, "Tfirst", tfirst)
+        line = put(line, "Tlast", tlast)
+        line = put(line, "Perts", "JPL")
+        sof_content[i] = line
+        n_filled += 1
+    
+    with open(sof_file, "w", encoding="utf-8") as file:
+        file.writelines(sof_content)
+    LOG.info("Orbit information added for {} out of {} comets ({} unknown in "
+             "the SBDB, {} without observation arc). Of the comets with an "
+             "arc, {} lack an RMS and {} lack an uncertainty parameter."
+             .format(n_filled, n_comets, n_unknown, n_no_arc, n_no_rms, n_no_u))
+    if n_filled < len(comet_info):
+        LOG.warning("{} comets with SBDB information were not found in {}"
+                    .format(len(comet_info) - n_filled, sof_file))
+    
     if TIME_FUNCTIONS:
-        log_timing_memory(t_selectcom, label="select_comets_on_runoff")
+        log_timing_memory(t_comets, label="add_comet_info_to_sof")
     
     return
 
@@ -1513,32 +1376,43 @@ def select_comets_on_runoff(comet_database, epoch_ref):
 
 
 def integrate_database(original_database, integrated_database, midnight_utc,
-                       tmp_folder):
+                       rundir):
     """
     Function integrates known solar system objects database (in .sof format) to
     the observation epoch and saves the integrated database to a .sof file.
+    Integration is parallelised if possible, which first creates chunks (named
+    chunk0.ugh, chunk1.ugh, etc.) and merges the chunks together once all
+    processes are finished. Integrat is ran in the rundir to ensure the chunks
+    will not interfere with potential other integrat processes running for other
+    nights.
     
     Parameters:
     -----------
     original_database: string
         Name of the solar system objects database that is yet to be integrated.
+        Absolute path is required!
     integrated_database: string
         Name of the integrated SSO database (output file of this function).
+        Absolute path is required!
     midnight_utc: datetime object, including time zone
         UTC midnight closest to local midnight during the observation night.
-    tmp_folder: string
-        Folder to save the integrated database to that is created in this
-        function.
+    rundir: string
+        Unique folder per observing night, in which to run integrat. The
+        integrated database is saved one folder up in the directory structure.
     """
     if TIME_FUNCTIONS:
         t_subtiming = time.time()
-    LOG.info("Integrating SSO database to epoch {}..."
-             .format(midnight_utc.strftime("%Y%m%dT%H%M")))
+    ncpus = get_n_cpus()
+    LOG.info("Integrating SSO database to epoch {} with {} CPUs..."
+             .format(midnight_utc.strftime("%Y%m%dT%H%M"), ncpus))
     
     # Integrate database
-    subprocess.run(["integrat", original_database, integrated_database,
-                    str(Time(midnight_utc).jd), "-f{}".format(FILE_JPLEPH)],
-                   cwd=tmp_folder, stdout=subprocess.DEVNULL, check=True)
+    cmd_integrat = ["integrat", original_database, integrated_database,
+                    str(Time(midnight_utc).jd), "-f{}".format(FILE_JPLEPH)]
+    if ncpus > 1:
+        cmd_integrat += ["-z{}".format(ncpus)]
+    subprocess.run(cmd_integrat, cwd=rundir, stdout=subprocess.DEVNULL,
+                   check=True)
     
     # Check file size (rounded to nearest 10,000 bytes) as a crude check to see
     # if the integration was performed without issues
@@ -1561,13 +1435,129 @@ def integrate_database(original_database, integrated_database, midnight_utc,
         LOG.info("Using unintegrated database instead.")
     
     # Remove temporary file created by integrat
-    if isfile("{}ickywax.ugh".format(tmp_folder)):
-        os.remove("{}ickywax.ugh".format(tmp_folder))
+    if isfile("{}ickywax.ugh".format(rundir)):
+        os.remove("{}ickywax.ugh".format(rundir))
     
     if TIME_FUNCTIONS:
         log_timing_memory(t_subtiming, label="integrate_database")
     
     return integrated_database
+
+
+# In[ ]:
+
+
+def filter_sof_on_runoff(sof_in, sof_out, night_date):
+    
+    """
+    Select the known objects whose estimated positional uncertainty on
+    [night_date] is within the matching radius, and write them to [sof_out].
+    If the observation night falls within the observation arc
+    (Tfirst - Tlast), the uncertainty is the RMS of the orbital fit. Outside
+    the arc, it is the runoff: the maximum runoff per decade corresponding to
+    the uncertainty parameter U
+    (https://www.minorplanetcenter.net/iau/info/UValue.html), scaled with the
+    time to the nearest arc edge (delta_T in years). E.g.
+    Rmax = (runoff per decade) * |delta_T|/10. Objects without a numeric U are
+    rejected, unless within the grace period since their last observation (see
+    settings file), then they are matched to avoid missing recently discovered
+    objects with no U parameter yet.
+    
+    Caveat: the runoff and rms are in-orbit errors, not on-sky errors. But for
+    the sake of ease and rapid processing, we use these as general estimates.
+    
+    Returns the name of the selected database. If the SOF file lacks the
+    required columns, [sof_in] is returned unfiltered.
+
+    Parameters:
+    -----------
+    sof_in: string
+        Name of the integrated, unfiltered known objects database in SOF format
+    sof_out: string
+        Name of the output known objects database in SOF format, which excludes
+        objects with too high orbital uncertainties
+    night_date: datetime.date object
+        Date (UTC midnight) of the observation night
+    """
+    #mem_use(label="at start of filter_sof_on_runoff")
+    
+    if TIME_FUNCTIONS:
+        t_filtersof = time.time()
+    LOG.info("Selecting known objects on runoff for night {}"
+             .format(night_date))
+    
+    matching_radius = float(get_par(settingsFile.matchingRadius, TEL))
+    runoff_per_decade = [float(get_par(settingsFile.U2maxRunoff, u))
+                         for u in range(10)]
+    grace_days = float(get_par(settingsFile.rms_grace_days, TEL))
+    t_night = night_date.toordinal()
+    
+    # Open sof file
+    with open(sof_in, "r", encoding="utf-8") as file_in:
+        header = file_in.readline()
+        cols = sof_column_positions(header)
+        missing = [c for c in ("rms", "U", "Tfirst", "Tlast")
+                   if c not in cols]
+        if missing:
+            line = ("Columns {} missing in {}. Using the database without "
+                    "runoff selection.".format(missing, sof_in))
+            LOG.warning(line)
+            send_email(line, "warning")
+            return sof_in
+        
+        rms_col, u_col = slice(*cols["rms"]), slice(*cols["U"])
+        tfirst_col, tlast_col = slice(*cols["Tfirst"]), slice(*cols["Tlast"])
+        
+        n_in, n_out = 0, 0
+        with open(sof_out, "w", encoding="utf-8") as file_out:
+            file_out.write(header)
+            for line in file_in:
+                n_in += 1
+                uncertainty_parameter = line[u_col].strip()
+                
+                # Reject objects with a letter as uncertainty parameter
+                if (uncertainty_parameter and
+                        not uncertainty_parameter.isdigit()):
+                    continue
+                try:
+                    tfirst = yyyymmdd_to_ordinal(line[tfirst_col].strip())
+                    tlast = yyyymmdd_to_ordinal(line[tlast_col].strip())
+                except ValueError:
+                    continue
+                
+                # Allow grace period for RMS filtering
+                use_rms = (tfirst <= t_night <= tlast)
+                if (not uncertainty_parameter
+                        and tlast < t_night <= tlast + grace_days):
+                    use_rms = True
+
+                if use_rms:
+                    # Within the observation arc: use the RMS of the fit
+                    rms = line[rms_col].strip()
+                    if not rms or float(rms) > matching_radius:
+                        continue
+                elif not uncertainty_parameter:
+                    # Outside arc (and grace period) and without U: reject
+                    continue
+                else:
+                    # Filter on runoff since the nearest arc edge
+                    dt_days = (t_night - tlast if t_night > tlast
+                               else tfirst - t_night)
+                    runoff = (runoff_per_decade[int(uncertainty_parameter)]
+                              * dt_days / 3652.5)
+                    if runoff > matching_radius:
+                        continue
+                
+                file_out.write(line)
+                n_out += 1
+    
+    LOG.info("{} out of {} known objects have an estimated uncertainty <= {} "
+             "arcsec on {}".format(n_out, n_in, matching_radius, night_date))
+    
+    if TIME_FUNCTIONS:
+        log_timing_memory(t_filtersof, label="filter_sof_on_runoff")
+    
+    return sof_out
 
 
 # ### Step 2: create predictions catalogue
@@ -1937,7 +1927,8 @@ def create_sso_header(rundir, N_det, N_sso, dummy, incl_detections):
     # Add matching radius and maximum orbital uncertainty parameter to header.
     # The latter is less relevant since match2SSO v1.8.0, when we started
     # filtering on runoff rather than uncertainty parameter. But we do require
-    # a numerical uncertainty parameter, which translates to U-MAX = 9.
+    # a numerical uncertainty parameter, which translates to U-MAX = 9. (Unless
+    # the object is in its grace period.)
     if incl_detections:
         header["RADIUS"] = (float(get_par(settingsFile.matchingRadius, TEL)),
                             "matching radius in arcsec")
@@ -2328,6 +2319,7 @@ def create_report_header(reportname, reportversion, mpc_code, comment=None):
 # ## Subroutines
 # The functions below are subroutines, which we split up in
 # - subroutines to support selecting input catalogues
+# - subroutines related to the SOF format
 # - subroutines to pack SSO designations
 # - general subroutines for checks and set-up
 # - subroutines to support Google Cloud bucket systems
@@ -2529,6 +2521,166 @@ def get_night_start_from_date(cat_name, noon_type="local"):
             night_start -= timedelta(days=1)
     
     return night_start
+
+
+# ### Subroutines related to the SOF format
+
+# In[ ]:
+
+
+def sof_column_positions(header):
+    """
+    Return a dictionary mapping each column name in the header of a SOF file
+    to its (start, end) character positions in the data lines. SOF columns
+    are separated by '|' in the header (and by a space in the data lines);
+    the last column is closed by '^'.
+    """
+    positions = {}
+    start = 0
+    for field in header.rstrip("\n").split("|"):
+        positions[field.split()[0]] = (start, start + len(field))
+        start += len(field) + 1
+    return positions
+
+
+# Cache date conversions in memory to speed up, as many asteroids have the same
+# date they were last observed in MPCORB
+@lru_cache(maxsize=None)
+def yyyymmdd_to_ordinal(date_string):
+    """Convert a yyyymmdd string to a day number"""
+    return datetime.strptime(date_string, "%Y%m%d").toordinal()
+
+
+def fit_number(value, width):
+    """Format a number with as many decimals (2, 1 or 0) as fit in [width]"""
+    for decimals in (2, 1, 0):
+        text = "{:.{}f}".format(value, decimals)
+        if len(text) <= width:
+            return text.ljust(width)
+    return " " * width
+
+
+def sbdb_value(value):
+    """
+    Return an SBDB value as a stripped string, or None if it is missing.
+    Handles None, NaN (pandas >= 3 keeps missing values as NaN, even after
+    astype(str)), empty strings and the strings "None" / "nan".
+    """
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return None
+    value = str(value).strip()
+    if value in ("", "None", "nan", "NaN", "<NA>"):
+        return None
+    return value
+
+
+def sof_name_asteroid(line):
+    """
+    Name of an asteroid as mpc2sof writes it to the SOF file (stripped),
+    derived from its line in MPCORB.DAT. Mirrors extract_name() in
+    mpc2sof.cpp: numbered objects get their number, unnumbered objects their
+    provisional designation.
+    """
+    if line[173] == ")":
+        name = line[166:173].replace("(", " ")
+    else:
+        name = line[175:187]
+    if not name.strip():
+        name = line[166:178]
+    return name.strip()
+
+
+def sof_name_comet(line):
+    """
+    Name of a comet as mpc2sof writes it to the SOF file (stripped), derived
+    from its line in ELEMENTS.COMET. Mirrors the naming logic in mpc2sof.cpp.
+    """
+    if line[2] == " ":
+        return line[3:15].split(" (")[0].strip()
+    name_end = line[:44].rstrip()
+    suffix = ""
+    if name_end[-2] == "-":
+        suffix = name_end[-2:]
+    if name_end[-3] == "-":
+        suffix = name_end[-3:]
+    return (line[0:4] + suffix).strip()
+
+
+def add_u_column_to_sof(sof_file, asteroid_database):
+    """
+    Ensure that the SOF file contains a column with the MPC's uncertainty
+    parameter U, which the runoff selection needs. If the column exists,
+    nothing is done. Otherwise the column is inserted before the Tfirst column,
+    using the U values from the asteroid database (MPCORB format). Asteroids are
+    linked by name. Comets get an empty U, which is filled in later by
+    add_comet_info_to_sof.
+    
+    Parameters:
+    -----------
+    sof_file: string
+        SOF file made by mpc2sof, which is overwritten if the U column is added.
+    asteroid_database: string
+        Name of the MPCORB-formatted asteroid database that mpc2sof used.
+    """
+    if TIME_FUNCTIONS:
+        t_ucol = time.time()
+    
+    with open(sof_file, "r", encoding="utf-8") as file:
+        sof_content = file.readlines()
+    cols = sof_column_positions(sof_content[0])
+    
+    if "U" in cols:
+        LOG.info("SOF file already contains the uncertainty parameter column.")
+        return
+    if "Name" not in cols or "Tfirst" not in cols:
+        line = ("Columns Name and/or Tfirst missing in {}. Cannot add the U "
+                "column.".format(sof_file))
+        LOG.warning(line)
+        send_email(line, "warning")
+        return
+    
+    LOG.info("Adding the uncertainty parameter column to {}".format(sof_file))
+    
+    # Uncertainty parameter per asteroid, linked to the name used in the SOF
+    u_per_name = {}
+    with open(asteroid_database, "r", encoding="utf-8") as file:
+        for line in file:
+            # Skip header, separator and empty lines
+            if len(line) < 195 or line.startswith("-----"):
+                continue
+            try:
+                u_per_name[sof_name_asteroid(line)] = line[105].strip()
+            except IndexError:
+                continue
+    
+    # Insert "U |" in the header and a 2-character value plus separator in
+    # each data line, at the start of the Tfirst column
+    pos = cols["Tfirst"][0]
+    name_col = slice(*cols["Name"])
+    new_content = [sof_content[0][:pos] + "U |" + sof_content[0][pos:]]
+    n_found = 0
+    for line in sof_content[1:]:
+        name = line[name_col].strip()
+        uncertainty_parameter = u_per_name.get(name, "")
+        if name in u_per_name:
+            n_found += 1
+        new_content.append(line[:pos] + uncertainty_parameter.ljust(2) + " "
+                           + line[pos:])
+    
+    # Write to a temporary file first, so that an interruption never leaves a
+    # half-written database behind
+    tmp_file = "{}.tmp".format(sof_file)
+    with open(tmp_file, "w", encoding="utf-8") as file:
+        file.writelines(new_content)
+    os.replace(tmp_file, sof_file)
+    
+    LOG.info("U column added: {} of {} objects in the SOF file were found in "
+             "the asteroid database (the others are comets or unmatched)."
+             .format(n_found, len(sof_content) - 1))
+    if TIME_FUNCTIONS:
+        log_timing_memory(t_ucol, label="add_u_column_to_sof")
+    
+    return
 
 
 # ### Subroutines for SSO designation packing
@@ -2930,7 +3082,7 @@ def check_input_parameters(mode, cat2process, date2process, list2process):
                   "--date or --catlist arguments.")
             all_good = False
     
-    elif (mode == "historic" or "hist") and param_num_none == len(param_list):
+    elif mode in ("historic", "hist") and param_num_none == len(param_list):
         print("CRITICAL: --date, --catalog and --catlist are all None. Nothing"
               " to process.")
         all_good = False
@@ -2970,7 +3122,7 @@ def load_and_check_folders(mode):
     log_folder = check_folder_name(log_folder)
     
     # Check if critical folders exists. If not, return an empty list.
-    if not isdir(input_folder) and (mode == "historic" or mode == "hist"):
+    if not isdir(input_folder) and mode in ("historic", "hist"):
         print("CRITICAL: input folder given in settings file doesn't exist")
         return ()
     
@@ -3199,6 +3351,45 @@ def mem_use(label=""):
              .format(mem_now, mem_max, mem_virt, label))
     
     return
+
+
+# In[ ]:
+
+
+def get_proxies():
+    proxy_port = os.environ.get("CLUSTER_PROXY_PORT")
+    if proxy_port:
+        # Route internet connection through port, so as to use the IP
+        # of the slurm login node instead of the compute node
+        LOG.info("Routing traffic through port {}".format(proxy_port))
+        proxies = {
+            'http': 'socks5h://localhost:{}'.format(proxy_port),
+            'https': 'socks5h://localhost:{}'.format(proxy_port),
+        }
+    else:
+        # Proceed with direct internet connection
+        proxies = None
+    return proxies
+
+
+# In[ ]:
+
+
+def get_n_cpus():
+    """
+    Number of CPUs available to parallelize the integration of the known
+    objects database. Max 99 CPUs are allowed by integrat.
+    """
+    if os.environ.get("SLURM_CPUS_PER_TASK"):
+        ncpus = int(os.environ["SLURM_CPUS_PER_TASK"])
+    else:
+        try: # Linux only, -1 as safeguard
+            ncpus = len(os.sched_getaffinity(0))
+            if ncpus > 1:
+                ncpus -= 1
+        except :
+            ncpus = 1
+    return min(ncpus, 99)
 
 
 # In[ ]:
