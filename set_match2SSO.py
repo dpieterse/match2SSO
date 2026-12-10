@@ -101,12 +101,12 @@ for tel in ["BG2", "BG3", "BG4"]:
     inputFolder[tel] = "gs://{}blackgem-red/{}/".format(superbucket, tel)
 
 
-runFolder={}; tmpFolder={}; logFolder={}
-runFolder["ML"] = "/idia/projects/meerlicht/"
-runFolder["BG"] = "/home/sa_105685508700717199458/"
+homeFolder={}; tmpFolder={}; logFolder={}
+homeFolder["ML"] = "/idia/projects/meerlicht/"
+homeFolder["BG"] = "/home/sa_105685508700717199458/"
 for tel in ["ML", "BG"]:
-    tmpFolder[tel] = "{}RunMatch2SSO/tmp/".format(runFolder[tel])
-    logFolder[tel] = "{}RunMatch2SSO/log/".format(runFolder[tel])
+    tmpFolder[tel] = "{}RunMatch2SSO/tmp/".format(homeFolder[tel])
+    logFolder[tel] = "{}RunMatch2SSO/log/".format(homeFolder[tel])
 
 
 # If you do not care about specifying software versions in the headers of the
@@ -126,8 +126,8 @@ obsCodesFile = "/Software/match2SSO/ObsCodes.html"
 # integrate MPCORB to the observation epoch
 JPL_ephemerisFile = {}
 for tel in ["ML", "BG"]:
-    JPL_ephemerisFile[tel] = ("{}CalFiles/linux_m13000p17000.441"
-                              .format(runFolder[tel]))
+    JPL_ephemerisFile[tel] = ("{}CalFiles/linux_p1550p2650.440"
+                              .format(homeFolder[tel]))
 
 
 # Relevant data columns from detection catalogue
